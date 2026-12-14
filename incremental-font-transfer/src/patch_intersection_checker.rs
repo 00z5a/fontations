@@ -30,14 +30,39 @@ impl PatchIntersectionChecker {
 impl From<PatchMap> for PatchIntersectionChecker {
     fn from(patch_map: PatchMap) -> Self {
         fn entries_from_table(table: Option<IftTable>) -> Vec<IntersectionEntry> {
-            table
+            let mut entries: Vec<IntersectionEntry> = table
                 .map(|t| t.entries.into_iter().map(IntersectionEntry::from).collect())
-                .unwrap_or_default()
+                .unwrap_or_default();
+            promote_disjunctive_children(&mut entries);
+            entries
         }
 
         Self {
             tables: patch_map.tables.map(entries_from_table),
         }
+    }
+}
+
+/// Replaces top-level checks on accept-all entries that have disjunctive children with
+/// direct top-level checks on those children.
+fn promote_disjunctive_children(mut entries: &mut [IntersectionEntry]) {
+    // Walk back to front via `split_last_mut`: children always have lower indices per
+    // `PatchMap::new`, so this gives disjoint mutable access to `prior` while collapsing chained
+    // disjunctive entries in a single pass.
+    while let Some((entry, prior)) = entries.split_last_mut() {
+        let should_promote = entry.should_check
+            && entry.accepts_all_subsets()
+            && entry.child_match_mode == ChildMatchMode::Disjunctive
+            && !entry.child_indices.is_empty();
+        if should_promote {
+            entry.should_check = false;
+            for &child_index in &entry.child_indices {
+                if let Some(child) = prior.get_mut(child_index) {
+                    child.should_check = true;
+                }
+            }
+        }
+        entries = prior;
     }
 }
 
@@ -49,7 +74,7 @@ fn has_intersecting_entries(
     entries
         .iter()
         .enumerate()
-        .filter(|(_, entry)| !entry.ignored)
+        .filter(|(_, entry)| entry.should_check)
         .any(|(order, _)| cache.intersects(order))
 }
 
@@ -58,7 +83,10 @@ struct IntersectionEntry {
     subset_definition: SubsetDefinition,
     child_indices: Vec<usize>,
     child_match_mode: ChildMatchMode,
-    ignored: bool,
+    /// Whether to evaluate this entry directly during top-level intersection checks.
+    ///
+    /// Entries with `false` may still be evaluated when referenced via `child_indices`.
+    should_check: bool,
 }
 
 struct IntersectionCache<'a> {
@@ -137,7 +165,7 @@ impl From<Entry> for IntersectionEntry {
             subset_definition: entry.subset_definition,
             child_indices: entry.child_indices,
             child_match_mode: entry.child_match_mode,
-            ignored: entry.ignored,
+            should_check: !entry.ignored,
         }
     }
 }
@@ -145,6 +173,16 @@ impl From<Entry> for IntersectionEntry {
 impl IntersectionEntry {
     fn intersects(&self, subset_definition: &SubsetDefinition) -> bool {
         entry_subset_intersects(&self.subset_definition, subset_definition)
+    }
+
+    /// Returns `true` if `self.intersects(target)` is `true` for every possible `target`
+    /// (including [`SubsetDefinition::empty`]).
+    ///
+    /// In IFT, an empty dimension in an entry acts as a wildcard matching all target subsets.
+    fn accepts_all_subsets(&self) -> bool {
+        self.subset_definition.codepoints.is_empty()
+            && self.subset_definition.feature_tags.is_empty()
+            && self.subset_definition.design_space.is_empty()
     }
 }
 
