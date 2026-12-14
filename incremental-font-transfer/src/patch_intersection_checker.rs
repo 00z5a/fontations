@@ -34,6 +34,7 @@ impl From<PatchMap> for PatchIntersectionChecker {
                 .map(|t| t.entries.into_iter().map(IntersectionEntry::from).collect())
                 .unwrap_or_default();
             promote_disjunctive_children(&mut entries);
+            skip_covered_entries(&mut entries);
             entries
         }
 
@@ -63,6 +64,34 @@ fn promote_disjunctive_children(mut entries: &mut [IntersectionEntry]) {
             }
         }
         entries = prior;
+    }
+}
+
+/// Skips top-level checks on entries whose match condition is already implied by earlier
+/// checked entries.
+fn skip_covered_entries(entries: &mut [IntersectionEntry]) {
+    // `is_covered[i]` tracks whether matching `entries[i]` guarantees that some entry at
+    // index <= i with `should_check == true` also matches. Walk front to back since children
+    // always have lower indices per `PatchMap::new`, so every child's coverage is finalized
+    // before its parent is visited (including disjunctive entries whose children were promoted).
+    let mut is_covered = Vec::with_capacity(entries.len());
+    for entry in entries.iter_mut() {
+        let covered_by_children = is_covered_by_children(entry, &is_covered);
+        if covered_by_children {
+            entry.should_check = false;
+        }
+        is_covered.push(covered_by_children || entry.should_check);
+    }
+}
+
+fn is_covered_by_children(entry: &IntersectionEntry, is_covered: &[bool]) -> bool {
+    if entry.child_indices.is_empty() {
+        return false;
+    }
+    let child_covered = |&i: &usize| is_covered.get(i).copied().unwrap_or(false);
+    match entry.child_match_mode {
+        ChildMatchMode::Conjunctive => entry.child_indices.iter().any(child_covered),
+        ChildMatchMode::Disjunctive => entry.child_indices.iter().all(child_covered),
     }
 }
 
