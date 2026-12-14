@@ -14,6 +14,9 @@
 pub mod font_patch;
 pub mod glyph_keyed;
 pub mod patch_group;
+#[cfg(feature = "experimental-intersection-api")]
+#[cfg_attr(docsrs, doc(cfg(feature = "experimental-intersection-api")))]
+pub mod patch_intersection_checker;
 pub mod patchmap;
 mod short_string;
 pub mod table_keyed;

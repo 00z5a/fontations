@@ -20,6 +20,9 @@ default = ["read-fonts/std", "c-brotli"]
 cli = ["clap", "regex", "woff2-patched"]
 rust-brotli = ["shared-brotli-patch-decoder/rust-brotli"]
 c-brotli = ["shared-brotli-patch-decoder/c-brotli"]
+# Experimental support for lightweight patch intersection checking.
+# Code behind this feature does not honor semver and may break at any time.
+experimental-intersection-api = []
 
 [dependencies]
 read-fonts = { workspace = true, features = ["ift"] }
