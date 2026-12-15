@@ -3,7 +3,7 @@
 use read_fonts::{collections::IntSet, FontRef, ReadError};
 
 use crate::patchmap::{
-    entry_subset_intersects, ChildMatchMode, Entry, FeatureSet, IftTable, PatchMap,
+    entry_subset_intersects, ChildMatchMode, DesignSpace, Entry, FeatureSet, IftTable, PatchMap,
     SubsetDefinition,
 };
 
@@ -14,6 +14,8 @@ pub struct PatchIntersectionChecker {
     unconditional_codepoints: IntSet<u32>,
     /// Feature tags from checked, childless, feature-tag-only entries across both tables.
     unconditional_feature_tags: FeatureSet,
+    /// Design space ranges from checked, childless, design-space-only entries across both tables.
+    unconditional_design_space: DesignSpace,
     tables: [Vec<IntersectionEntry>; 2],
 }
 
@@ -32,6 +34,10 @@ impl PatchIntersectionChecker {
                 &self.unconditional_feature_tags,
                 &subset_definition.feature_tags,
             )
+            || design_spaces_intersect(
+                &self.unconditional_design_space,
+                &subset_definition.design_space,
+            )
             || self
                 .tables
                 .iter()
@@ -43,10 +49,12 @@ impl From<PatchMap> for PatchIntersectionChecker {
     fn from(patch_map: PatchMap) -> Self {
         let mut unconditional_codepoints = IntSet::empty();
         let mut unconditional_feature_tags = FeatureSet::empty();
+        let mut unconditional_design_space = DesignSpace::empty();
         let tables = patch_map.tables.map(|table| {
             let mut entries = entries_from_table(table);
             collect_unconditional_codepoints(&mut entries, &mut unconditional_codepoints);
             collect_unconditional_feature_tags(&mut entries, &mut unconditional_feature_tags);
+            collect_unconditional_design_space(&mut entries, &mut unconditional_design_space);
             if entries.iter().all(|e| !e.should_check) {
                 entries.clear();
             }
@@ -56,6 +64,7 @@ impl From<PatchMap> for PatchIntersectionChecker {
         Self {
             unconditional_codepoints,
             unconditional_feature_tags,
+            unconditional_design_space,
             tables,
         }
     }
@@ -156,6 +165,37 @@ fn feature_sets_intersect(a: &FeatureSet, b: &FeatureSet) -> bool {
     match (a, b) {
         (FeatureSet::All, _) | (_, FeatureSet::All) => true,
         (FeatureSet::Set(a), FeatureSet::Set(b)) => a.intersection(b).next().is_some(),
+    }
+}
+
+/// Folds checked, childless, design-space-only entries into `unconditional_design_space` and
+/// disables their top-level checks.
+fn collect_unconditional_design_space(
+    entries: &mut [IntersectionEntry],
+    unconditional_design_space: &mut DesignSpace,
+) {
+    for entry in entries {
+        if entry.should_check && entry.is_design_space_only() {
+            unconditional_design_space.union(&entry.subset_definition.design_space);
+            entry.should_check = false;
+        }
+    }
+}
+
+fn design_spaces_intersect(a: &DesignSpace, b: &DesignSpace) -> bool {
+    if a.is_empty() || b.is_empty() {
+        return false;
+    }
+    match (a, b) {
+        (DesignSpace::All, _) | (_, DesignSpace::All) => true,
+        (DesignSpace::Ranges(a), DesignSpace::Ranges(b)) => {
+            let (smaller, larger) = if a.len() <= b.len() { (a, b) } else { (b, a) };
+            smaller.iter().any(|(tag, a_ranges)| {
+                larger
+                    .get(tag)
+                    .is_some_and(|b_ranges| a_ranges.intersection(b_ranges).next().is_some())
+            })
+        }
     }
 }
 
@@ -293,6 +333,13 @@ impl IntersectionEntry {
             && self.subset_definition.codepoints.is_empty()
             && !self.subset_definition.feature_tags.is_empty()
             && self.subset_definition.design_space.is_empty()
+    }
+
+    fn is_design_space_only(&self) -> bool {
+        self.child_indices.is_empty()
+            && self.subset_definition.codepoints.is_empty()
+            && self.subset_definition.feature_tags.is_empty()
+            && !self.subset_definition.design_space.is_empty()
     }
 }
 
