@@ -3,7 +3,8 @@
 use read_fonts::{collections::IntSet, FontRef, ReadError};
 
 use crate::patchmap::{
-    entry_subset_intersects, ChildMatchMode, Entry, IftTable, PatchMap, SubsetDefinition,
+    entry_subset_intersects, ChildMatchMode, Entry, FeatureSet, IftTable, PatchMap,
+    SubsetDefinition,
 };
 
 /// Checks whether an IFT-encoded font has any patches intersecting a [`SubsetDefinition`].
@@ -11,6 +12,8 @@ use crate::patchmap::{
 pub struct PatchIntersectionChecker {
     /// Codepoints from checked, childless, codepoint-only entries across both tables.
     unconditional_codepoints: IntSet<u32>,
+    /// Feature tags from checked, childless, feature-tag-only entries across both tables.
+    unconditional_feature_tags: FeatureSet,
     tables: [Vec<IntersectionEntry>; 2],
 }
 
@@ -25,6 +28,10 @@ impl PatchIntersectionChecker {
     pub fn has_intersecting_patches(&self, subset_definition: &SubsetDefinition) -> bool {
         self.unconditional_codepoints
             .intersects_set(&subset_definition.codepoints)
+            || feature_sets_intersect(
+                &self.unconditional_feature_tags,
+                &subset_definition.feature_tags,
+            )
             || self
                 .tables
                 .iter()
@@ -35,9 +42,11 @@ impl PatchIntersectionChecker {
 impl From<PatchMap> for PatchIntersectionChecker {
     fn from(patch_map: PatchMap) -> Self {
         let mut unconditional_codepoints = IntSet::empty();
+        let mut unconditional_feature_tags = FeatureSet::empty();
         let tables = patch_map.tables.map(|table| {
             let mut entries = entries_from_table(table);
             collect_unconditional_codepoints(&mut entries, &mut unconditional_codepoints);
+            collect_unconditional_feature_tags(&mut entries, &mut unconditional_feature_tags);
             if entries.iter().all(|e| !e.should_check) {
                 entries.clear();
             }
@@ -46,6 +55,7 @@ impl From<PatchMap> for PatchIntersectionChecker {
 
         Self {
             unconditional_codepoints,
+            unconditional_feature_tags,
             tables,
         }
     }
@@ -122,6 +132,30 @@ fn collect_unconditional_codepoints(
             unconditional_codepoints.union(&entry.subset_definition.codepoints);
             entry.should_check = false;
         }
+    }
+}
+
+/// Folds checked, childless, feature-tag-only entries into `unconditional_feature_tags` and
+/// disables their top-level checks.
+fn collect_unconditional_feature_tags(
+    entries: &mut [IntersectionEntry],
+    unconditional_feature_tags: &mut FeatureSet,
+) {
+    for entry in entries {
+        if entry.should_check && entry.is_feature_tags_only() {
+            unconditional_feature_tags.union(&entry.subset_definition.feature_tags);
+            entry.should_check = false;
+        }
+    }
+}
+
+fn feature_sets_intersect(a: &FeatureSet, b: &FeatureSet) -> bool {
+    if a.is_empty() || b.is_empty() {
+        return false;
+    }
+    match (a, b) {
+        (FeatureSet::All, _) | (_, FeatureSet::All) => true,
+        (FeatureSet::Set(a), FeatureSet::Set(b)) => a.intersection(b).next().is_some(),
     }
 }
 
@@ -251,6 +285,13 @@ impl IntersectionEntry {
         self.child_indices.is_empty()
             && !self.subset_definition.codepoints.is_empty()
             && self.subset_definition.feature_tags.is_empty()
+            && self.subset_definition.design_space.is_empty()
+    }
+
+    fn is_feature_tags_only(&self) -> bool {
+        self.child_indices.is_empty()
+            && self.subset_definition.codepoints.is_empty()
+            && !self.subset_definition.feature_tags.is_empty()
             && self.subset_definition.design_space.is_empty()
     }
 }
