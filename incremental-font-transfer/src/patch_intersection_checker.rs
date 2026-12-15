@@ -1,6 +1,6 @@
 //! Lightweight IFT patch intersection checking.
 
-use read_fonts::{FontRef, ReadError};
+use read_fonts::{collections::IntSet, FontRef, ReadError};
 
 use crate::patchmap::{
     entry_subset_intersects, ChildMatchMode, Entry, IftTable, PatchMap, SubsetDefinition,
@@ -9,6 +9,8 @@ use crate::patchmap::{
 /// Checks whether an IFT-encoded font has any patches intersecting a [`SubsetDefinition`].
 #[derive(Clone, Debug, Default)]
 pub struct PatchIntersectionChecker {
+    /// Codepoints from checked, childless, codepoint-only entries across both tables.
+    unconditional_codepoints: IntSet<u32>,
     tables: [Vec<IntersectionEntry>; 2],
 }
 
@@ -21,27 +23,41 @@ impl PatchIntersectionChecker {
     /// Returns `true` if [`PatchMap::intersecting_patches`] would return any patches for
     /// `subset_definition`.
     pub fn has_intersecting_patches(&self, subset_definition: &SubsetDefinition) -> bool {
-        self.tables
-            .iter()
-            .any(|entries| has_intersecting_entries(entries, subset_definition))
+        self.unconditional_codepoints
+            .intersects_set(&subset_definition.codepoints)
+            || self
+                .tables
+                .iter()
+                .any(|entries| has_intersecting_entries(entries, subset_definition))
     }
 }
 
 impl From<PatchMap> for PatchIntersectionChecker {
     fn from(patch_map: PatchMap) -> Self {
-        fn entries_from_table(table: Option<IftTable>) -> Vec<IntersectionEntry> {
-            let mut entries: Vec<IntersectionEntry> = table
-                .map(|t| t.entries.into_iter().map(IntersectionEntry::from).collect())
-                .unwrap_or_default();
-            promote_disjunctive_children(&mut entries);
-            skip_covered_entries(&mut entries);
+        let mut unconditional_codepoints = IntSet::empty();
+        let tables = patch_map.tables.map(|table| {
+            let mut entries = entries_from_table(table);
+            collect_unconditional_codepoints(&mut entries, &mut unconditional_codepoints);
+            if entries.iter().all(|e| !e.should_check) {
+                entries.clear();
+            }
             entries
-        }
+        });
 
         Self {
-            tables: patch_map.tables.map(entries_from_table),
+            unconditional_codepoints,
+            tables,
         }
     }
+}
+
+fn entries_from_table(table: Option<IftTable>) -> Vec<IntersectionEntry> {
+    let mut entries: Vec<IntersectionEntry> = table
+        .map(|t| t.entries.into_iter().map(IntersectionEntry::from).collect())
+        .unwrap_or_default();
+    promote_disjunctive_children(&mut entries);
+    skip_covered_entries(&mut entries);
+    entries
 }
 
 /// Replaces top-level checks on accept-all entries that have disjunctive children with
@@ -95,10 +111,27 @@ fn is_covered_by_children(entry: &IntersectionEntry, is_covered: &[bool]) -> boo
     }
 }
 
+/// Folds checked, childless, codepoint-only entries into `unconditional_codepoints` and
+/// disables their top-level checks.
+fn collect_unconditional_codepoints(
+    entries: &mut [IntersectionEntry],
+    unconditional_codepoints: &mut IntSet<u32>,
+) {
+    for entry in entries {
+        if entry.should_check && entry.is_codepoints_only() {
+            unconditional_codepoints.union(&entry.subset_definition.codepoints);
+            entry.should_check = false;
+        }
+    }
+}
+
 fn has_intersecting_entries(
     entries: &[IntersectionEntry],
     subset_definition: &SubsetDefinition,
 ) -> bool {
+    if entries.is_empty() {
+        return false;
+    }
     let mut cache = IntersectionCache::new(entries, subset_definition);
     entries
         .iter()
@@ -210,6 +243,13 @@ impl IntersectionEntry {
     /// In IFT, an empty dimension in an entry acts as a wildcard matching all target subsets.
     fn accepts_all_subsets(&self) -> bool {
         self.subset_definition.codepoints.is_empty()
+            && self.subset_definition.feature_tags.is_empty()
+            && self.subset_definition.design_space.is_empty()
+    }
+
+    fn is_codepoints_only(&self) -> bool {
+        self.child_indices.is_empty()
+            && !self.subset_definition.codepoints.is_empty()
             && self.subset_definition.feature_tags.is_empty()
             && self.subset_definition.design_space.is_empty()
     }
